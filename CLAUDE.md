@@ -18,11 +18,13 @@ Run `pnpm test`, `pnpm typecheck` and `pnpm build` before every commit. Commits 
 
 ## Architecture
 
-- `src/main.ts`: boot, input listener, timers, sounds, brightness, cleanup. The only file with I/O, with `shared/device.ts`.
-- `src/engine/`: pure state machines (`setsEngine.ts`, `intervalsEngine.ts`). Events in (`start`, `ok`, `ok_long`, `wheel`, `tick(now)`), new state and effects out (sounds, brightness). All time comes from timestamps passed in; never count ticks.
-- `src/screens/`: pure functions, state → display elements.
-- `src/painter.ts`: sends only the elements that changed, one request at a time.
-- `src/format.ts`, `src/storage.ts`, `src/settings.ts`, `src/i18n.ts`.
+- `src/main.ts`: boot, settings, input listener, the one timer, sounds, cleanup. The only file with I/O, with `shared/device.ts`.
+- `src/engine/`: pure state machines (`setsEngine.ts`, `intervalsEngine.ts`, sounds in `cues.ts`). Events in (`start`, `ok`, `ok_long`, `wheel`, `tick`), new state and cues out. All time comes from the timestamps passed in; never count ticks. An interval that ends by itself hands over at the moment it was due, not when the tick came.
+- `src/screens/`: pure functions, state → display elements, plus `msUntil…Change()`: the app redraws exactly when the picture changes, never in between (tested).
+- `src/fonts.ts`: character widths measured on the bar; `test/*screens*` and `test/menu.test.ts` check that no text leaves the 72 columns or touches another.
+- `src/navigation.ts` (menu, set-up), `src/storage.ts` (last set-up of each mode, one `localStorage` value), `src/session.ts` (one session, whatever its mode).
+- `src/painter.ts`: sends only the elements that changed, one request at a time, clears before draws.
+- `src/clock.ts`: `TIME_SCALE`, 1 in every commit; 10 to run a session ten times faster on the bar.
 
 ## Constraints
 
