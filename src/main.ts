@@ -1,14 +1,17 @@
-// Step 2: a sets and rest session, for real. It starts at once with 4 sets and 1:30 of rest; the
-// menu, the configuration and the settings come in step 4.
+// Step 3: a session, for real. It starts at once, in the mode set by `MODE` below: 4 sets with
+// 1:30 of rest, or a Tabata. The menu, the configuration and the settings come in step 4.
 
 import { audioPlay, audioStop, displayClear, displayDraw } from "@shared/device";
 import manifest from "./appmeta/manifest.json";
 import { soundFor, type AudioSettings } from "./audio.ts";
 import { makeClock } from "./clock.ts";
-import { REST, SETS, startSession, step, type Cue, type SetsEvent, type SetsState } from "./engine/setsEngine.ts";
+import type { Cue } from "./engine/cues.ts";
+import { TABATA } from "./engine/intervalsEngine.ts";
+import { REST, SETS } from "./engine/setsEngine.ts";
 import { toAction } from "./input.ts";
 import { Painter } from "./painter.ts";
-import { msUntilChange, setsFrame, type SetsView } from "./screens/sets.ts";
+import type { SetsView } from "./screens/sets.ts";
+import { intervalsSession, setsSession, type Session, type SessionEvent } from "./session.ts";
 
 const APP = manifest.id;
 
@@ -32,9 +35,15 @@ const VIEW: SetsView = { showSetTimer: false, visualAlert: true };
 const AUDIO: AudioSettings = { sound: "on", countdownBeeps: true };
 const AUTO_NEXT = false;
 
+/** Which session the app opens on, until the menu comes. */
+const MODE = "tabata" as "sets" | "tabata";
+
 const clock = makeClock(Date.now);
 
-let state: SetsState = startSession({ sets: SETS.default, restMs: REST.defaultMs }, { autoNext: AUTO_NEXT }, clock.now());
+const session: Session =
+  MODE === "sets"
+    ? setsSession({ sets: SETS.default, restMs: REST.defaultMs }, { autoNext: AUTO_NEXT }, VIEW, clock.now())
+    : intervalsSession(TABATA, { visualAlert: VIEW.visualAlert }, clock.now());
 let stopped = false;
 /** The moment the frame on screen was drawn for: the next wait is counted from it, not from when the draw went out. */
 let drawnAt = clock.now();
@@ -72,7 +81,7 @@ function settled(what: string, error: string | undefined): void {
 function paint(now: number): void {
   if (stopped) return;
   drawnAt = now;
-  painter.paint(setsFrame(state, now, VIEW));
+  painter.paint(session.frame(now));
 }
 
 function play(cue: Cue): void {
@@ -89,7 +98,7 @@ function schedule(): void {
   tickTimer = undefined;
   if (stopped) return;
 
-  const wait = msUntilChange(state, drawnAt, VIEW);
+  const wait = session.msUntilChange(drawnAt);
   if (!Number.isFinite(wait)) return;
 
   // From the moment the frame on screen was drawn for, minus what has gone by since.
@@ -100,11 +109,10 @@ function schedule(): void {
   }, Math.max(MIN_TIMER_MS, clock.realMs(left)));
 }
 
-function dispatch(event: SetsEvent): void {
+function dispatch(event: SessionEvent): void {
   if (stopped) return;
   const now = clock.now();
-  const result = step(state, event, now);
-  state = result.state;
+  const result = session.send(event, now);
 
   for (const cue of result.cues) play(cue);
   if (result.exit) {

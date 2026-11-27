@@ -3,6 +3,10 @@
 // its own: every duration is the difference between timestamps it was handed, minus the time spent
 // paused, so a session keeps exact time however late or irregular the ticks are.
 
+import type { Cue } from "./cues.ts";
+
+export type { Cue };
+
 export const REST = { minMs: 15_000, maxMs: 5 * 60_000, stepMs: 15_000, defaultMs: 90_000 };
 export const SETS = { min: 1, max: 10, default: 4 };
 
@@ -26,15 +30,6 @@ export interface SetsOptions {
   /** Start the next set as soon as the rest is over, without waiting for the big button. */
   autoNext: boolean;
 }
-
-/** What the app should play. The audio layer decides which of them the settings let through. */
-export type Cue =
-  /** Ten seconds of rest left. */
-  | "warn"
-  /** 3, 2 and 1 seconds of rest left. */
-  | "count"
-  /** The rest is over. */
-  | "end";
 
 export type Phase =
   /** A set is under way; the big button ends it. */

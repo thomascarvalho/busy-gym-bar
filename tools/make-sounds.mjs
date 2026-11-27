@@ -54,3 +54,12 @@ write("count.snd", [tone(1175, 0.1)]);
 
 // The rest is over: three rising notes, the last one held. Unmistakable from the beeps.
 write("end.snd", [tone(784, 0.12), tone(988, 0.12), tone(1319, 0.45)]);
+
+// An interval of work starts: one long, high, bright note. Go.
+write("work.snd", [tone(1568, 0.35, 0.7)]);
+
+// An interval of rest starts: two lower notes going down. Breathe.
+write("rest.snd", [tone(988, 0.16), tone(740, 0.3)]);
+
+// The last interval is over: a rising arpeggio that lands on a held note.
+write("done.snd", [tone(784, 0.1), tone(988, 0.1), tone(1175, 0.1), tone(1568, 0.6)]);

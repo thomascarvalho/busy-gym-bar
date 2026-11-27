@@ -3,7 +3,7 @@
 import type { DisplayElement } from "@shared/device";
 import { COUNT_FROM_S, WARN_AT_S, phaseElapsed, recap, restLeft, sessionElapsed, type SetsState } from "../engine/setsEngine.ts";
 import { formatCountdown, formatDuration, formatElapsed, msUntilCountdownChanges, msUntilElapsedChanges } from "../format.ts";
-import { back, bigLeft, bigRight, COLORS, gauge, labelBetween, labelRight, span, subRight, subTopRight } from "./common.ts";
+import { back, bigLeft, bigRight, COLORS, gauge, labelBetween, labelRight, msUntilGaugeChanges, recapPageFront, span, subRight, subTopRight } from "./common.ts";
 
 export interface SetsView {
   /** Count the set's time up instead of showing GO. */
@@ -78,7 +78,7 @@ export function recapPage(state: SetsState, now: number): { label: string; value
 
 function recapFront(state: SetsState, now: number): DisplayElement[] {
   const page = recapPage(state, now);
-  return [labelRight("right", page.label, COLORS.dim), bigLeft("big", page.value, COLORS.go)];
+  return recapPageFront(page.label, page.value);
 }
 
 const HELP = {
@@ -130,17 +130,8 @@ export function setsFrame(state: SetsState, now: number, view: SetsView): Displa
   return [...front, ...backOf(state, now, paused)];
 }
 
-/** Milliseconds until the gauge of a rest of `total` ms loses its next pixel, `left` ms before its end. */
-function msUntilGaugeChanges(left: number, total: number): number {
-  if (left <= 0 || total <= 0) return Infinity;
-  const filled = Math.ceil((72 * left) / total);
-  // The gauge shows `filled` pixels while left > total * (filled - 1) / 72.
-  const next = (total * (filled - 1)) / 72;
-  return Math.max(1, Math.ceil(left - next));
-}
-
 /** Milliseconds until a blink of period `half` * 2 switches, `t` ms into it. */
-function msUntilBlink(t: number, half: number): number {
+export function msUntilBlink(t: number, half: number): number {
   return half - (Math.max(0, t) % half);
 }
 

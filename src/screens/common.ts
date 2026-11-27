@@ -33,6 +33,8 @@ const LABEL = { font: "bold" as DeviceFont, y: 0 };
 const SUB = { font: "tiny" as DeviceFont, y: 11 };
 /** A short line in the top right corner, above `SUB`: `tiny`, rows 2 to 5. */
 const SUB_TOP = { font: "tiny" as DeviceFont, y: 4 };
+/** A short line low on the right, under a label and above a thin gauge: `tiny`, rows 10 to 13. */
+const SUB_LOW = { font: "tiny" as DeviceFont, y: 12 };
 /** The gauge: the two bottom rows, under the big digits. */
 export const GAUGE = { y: 14, height: 2 };
 
@@ -69,6 +71,10 @@ export function subRight(id: string, value: string, color: string): TextElement 
   return text("front", id, value, SUB.font, color, FRONT.right, SUB.y, "mid_right");
 }
 
+export function subLowRight(id: string, value: string, color: string): TextElement {
+  return text("front", id, value, SUB_LOW.font, color, FRONT.right, SUB_LOW.y, "mid_right");
+}
+
 export function subTopRight(id: string, value: string, color: string): TextElement {
   return text("front", id, value, SUB_TOP.font, color, FRONT.right, SUB_TOP.y, "mid_right");
 }
@@ -94,13 +100,24 @@ export function span(element: TextElement): { from: number; to: number } {
   return { from: element.x, to: element.x + width - 1 };
 }
 
+/** The intervals' gauge: one row, the bottom one, so the round fits between it and the label. */
+export const THIN_GAUGE = { y: 15, height: 1 };
+
 /** A gauge across the whole front that empties as `left` goes from `total` to 0. */
-export function gauge(left: number, total: number, color: string): DisplayElement[] {
-  const elements: DisplayElement[] = [box("front", "track", COLORS.track, 0, GAUGE.y, FRONT.width, GAUGE.height)];
+export function gauge(left: number, total: number, color: string, at: { y: number; height: number } = GAUGE): DisplayElement[] {
+  const elements: DisplayElement[] = [box("front", "track", COLORS.track, 0, at.y, FRONT.width, at.height)];
   // Rounded up, so a pixel stays lit until the very end.
   const filled = total <= 0 ? 0 : Math.min(FRONT.width, Math.ceil((FRONT.width * left) / total));
-  if (filled > 0) elements.push(box("front", "gauge", color, 0, GAUGE.y, filled, GAUGE.height));
+  if (filled > 0) elements.push(box("front", "gauge", color, 0, at.y, filled, at.height));
   return elements;
+}
+
+/** Milliseconds until a gauge of `total` ms loses its next pixel, `left` ms before its end. */
+export function msUntilGaugeChanges(left: number, total: number): number {
+  if (left <= 0 || total <= 0) return Infinity;
+  const filled = Math.ceil((FRONT.width * left) / total);
+  // The gauge shows `filled` pixels while left > total * (filled - 1) / 72.
+  return Math.max(1, Math.ceil(left - (total * (filled - 1)) / FRONT.width));
 }
 
 /** The back's layout: a big title, a value line, the session time and up to two lines of help. */
@@ -112,4 +129,12 @@ export function back(title: string, value: string, session: string, help: readon
   ];
   help.slice(0, 2).forEach((line, i) => elements.push(text("back", `b_help${i}`, line, "tiny", BACK_DIM, BACK.left, 62 + i * 10, "top_left")));
   return elements;
+}
+
+/** A recap page: the figure in big green digits, its label on the right; a smaller label when the figure is wide. */
+export function recapPageFront(label: string, value: string): DisplayElement[] {
+  const big = bigLeft("big", value, COLORS.go);
+  const room = FRONT.right - span(big).to - 2;
+  if (textWidth(LABEL.font, label) <= room) return [labelRight("right", label, COLORS.dim), big];
+  return [subTopRight("right", label, COLORS.dim), big];
 }
