@@ -1,108 +1,166 @@
-// Step 1: a showcase of the sets and rest screens, drawn from fixed states. The wheel goes from one
-// screen to the next, Back quits. The session itself is wired in step 2.
+// Step 2: a sets and rest session, for real. It starts at once with 4 sets and 1:30 of rest; the
+// menu, the configuration and the settings come in step 4.
 
-import { displayClear, displayDraw } from "@shared/device";
+import { audioPlay, audioStop, displayClear, displayDraw } from "@shared/device";
 import manifest from "./appmeta/manifest.json";
-import { startSession, step, type SetsState } from "./engine/setsEngine.ts";
+import { soundFor, type AudioSettings } from "./audio.ts";
+import { makeClock } from "./clock.ts";
+import { REST, SETS, startSession, step, type Cue, type SetsEvent, type SetsState } from "./engine/setsEngine.ts";
+import { toAction } from "./input.ts";
 import { Painter } from "./painter.ts";
-import { setsFrame, type SetsView } from "./screens/sets.ts";
+import { msUntilChange, setsFrame, type SetsView } from "./screens/sets.ts";
 
 const APP = manifest.id;
 
-/** What the device answers when asked to clear elements it is not showing. */
+/** What the device answers when asked to clear elements it is not showing, or to stop a sound when none plays. */
 const ALREADY_GONE = "HTTP 400";
+const NOTHING_PLAYING = "HTTP 410";
 
-const S = 1000;
-const T = 1_000_000;
+/** How long after a draw the device did not take the frame is sent again. */
+const RETRY_MS = 1000;
 
-interface Scene {
-  name: string;
-  state: SetsState;
-  now: number;
-  view: SetsView;
-}
+/**
+ * Added to every wait: the bar's clock moves in steps of about 4 ms, so a timer that fires right on
+ * a change could still read the time just before it.
+ */
+const CLOCK_STEP_MS = 4;
+/** No timer shorter than this. */
+const MIN_TIMER_MS = 10;
 
+// The defaults until the settings are read, in step 4.
 const VIEW: SetsView = { showSetTimer: false, visualAlert: true };
+const AUDIO: AudioSettings = { sound: "on", countdownBeeps: true };
+const AUTO_NEXT = false;
 
-function scenes(): Scene[] {
-  const session = startSession({ sets: 4, restMs: 90 * S }, { autoNext: false }, T);
-  const second = { ...session, set: 2 };
-  const rest = step(second, { type: "start" }, T).state;
-  const ready = { ...rest, phase: "ready" as const, set: 3 };
-  const unlimited = { ...startSession({ sets: null, restMs: 90 * S }, { autoNext: false }, T), set: 7 };
-  const ended = step(step(rest, { type: "ok_long" }, T).state, { type: "start" }, T).state;
-  const recap = { ...ended, setsDone: 4, restTotalMs: 6 * 60 * S, sessionStart: T - 23 * 60 * S - 10 * S, sessionPausedMs: 0 };
+const clock = makeClock(Date.now);
 
-  return [
-    { name: "set 2/4", state: second, now: T + 5 * S, view: VIEW },
-    { name: "set 2/4, set timer", state: second, now: T + 42 * S, view: { ...VIEW, showSetTimer: true } },
-    { name: "set 7, no limit", state: unlimited, now: T + 5 * S, view: VIEW },
-    { name: "set paused", state: step(second, { type: "ok" }, T + 5 * S).state, now: T + 20 * S, view: VIEW },
-    { name: "rest 1:24", state: rest, now: T + 6 * S, view: VIEW },
-    { name: "rest 0:08", state: rest, now: T + 82 * S, view: VIEW },
-    { name: "rest 0:03, lit", state: rest, now: T + 88 * S - 300, view: VIEW },
-    { name: "rest 0:03, visual alert off", state: rest, now: T + 88 * S - 300, view: { ...VIEW, visualAlert: false } },
-    { name: "rest paused", state: step(rest, { type: "ok" }, T + 30 * S).state, now: T + 50 * S, view: VIEW },
-    { name: "ready 3/4", state: ready, now: T + 100, view: VIEW },
-    { name: "confirm", state: step(rest, { type: "ok_long" }, T + 10 * S).state, now: T + 10 * S, view: VIEW },
-    { name: "recap: sets", state: recap, now: recap.phaseStart, view: VIEW },
-    { name: "recap: time", state: recap, now: recap.phaseStart + 3 * S, view: VIEW },
-    { name: "recap: rest", state: recap, now: recap.phaseStart + 6 * S, view: VIEW },
-  ];
-}
+let state: SetsState = startSession({ sets: SETS.default, restMs: REST.defaultMs }, { autoNext: AUTO_NEXT }, clock.now());
+let stopped = false;
+/** The moment the frame on screen was drawn for: the next wait is counted from it, not from when the draw went out. */
+let drawnAt = clock.now();
 
-function report(what: string, error: string): void {
-  console.error(`${APP}: ${what}: ${error}`);
+let tickTimer: ReturnType<typeof setTimeout> | undefined;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let unbindInput: BusyUnbind | undefined;
+
+function report(what: string, error: unknown): void {
+  console.error(`${APP}: ${what}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
 const painter = new Painter({
   draw(elements) {
-    displayDraw(APP, elements, (error) => {
-      if (error !== undefined) report("draw", error);
-      painter.settled(error !== undefined);
-    });
+    displayDraw(APP, elements, (error) => settled("draw", error));
   },
   clear(ids) {
-    displayClear(APP, ids, (error) => {
-      const failed = error !== undefined && error !== ALREADY_GONE;
-      if (failed) report("clear", error);
-      painter.settled(failed);
-    });
+    // A 400 on a clear means the device no longer has those elements, which is what was asked for.
+    displayClear(APP, ids, (error) => settled("clear", error === ALREADY_GONE ? undefined : error));
   },
 });
 
+function settled(what: string, error: string | undefined): void {
+  if (error !== undefined) report(what, error);
+  painter.settled(error !== undefined);
+  if (stopped || error === undefined || retryTimer !== undefined) return;
+
+  // Not right away: a device in trouble gets a moment before the frame is sent again.
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    paint(clock.now());
+  }, RETRY_MS);
+}
+
+function paint(now: number): void {
+  if (stopped) return;
+  drawnAt = now;
+  painter.paint(setsFrame(state, now, VIEW));
+}
+
+function play(cue: Cue): void {
+  const path = soundFor(cue, AUDIO);
+  if (path === null) return;
+  audioPlay(APP, path, (error) => {
+    if (error !== undefined) report(`sound ${cue}`, error);
+  });
+}
+
+/** Arms the one timer the session runs on: the next moment the picture changes. */
+function schedule(): void {
+  if (tickTimer !== undefined) clearTimeout(tickTimer);
+  tickTimer = undefined;
+  if (stopped) return;
+
+  const wait = msUntilChange(state, drawnAt, VIEW);
+  if (!Number.isFinite(wait)) return;
+
+  // From the moment the frame on screen was drawn for, minus what has gone by since.
+  const left = wait - (clock.now() - drawnAt) + CLOCK_STEP_MS;
+  tickTimer = setTimeout(() => {
+    tickTimer = undefined;
+    dispatch({ type: "tick" });
+  }, Math.max(MIN_TIMER_MS, clock.realMs(left)));
+}
+
+function dispatch(event: SetsEvent): void {
+  if (stopped) return;
+  const now = clock.now();
+  const result = step(state, event, now);
+  state = result.state;
+
+  for (const cue of result.cues) play(cue);
+  if (result.exit) {
+    stop();
+    return;
+  }
+
+  paint(now);
+  schedule();
+}
+
+/**
+ * Stops the app: clears every timer, the sound and both displays, and detaches the input handler.
+ * The requests are not waited for: the runtime keeps the app alive until they settle. The unbind
+ * waits for a timer: it is the last handle, and this is called from inside the input handler.
+ */
+function stop(): void {
+  if (stopped) return;
+  stopped = true;
+
+  if (tickTimer !== undefined) clearTimeout(tickTimer);
+  if (retryTimer !== undefined) clearTimeout(retryTimer);
+  tickTimer = undefined;
+  retryTimer = undefined;
+  painter.stop();
+
+  audioStop(APP, (error) => {
+    if (error !== undefined && error !== NOTHING_PLAYING) report("stopping the sound", error);
+  });
+  displayClear(APP, undefined, (error) => {
+    if (error !== undefined) report("clear on exit", error);
+  });
+
+  const unbind = unbindInput;
+  unbindInput = undefined;
+  if (unbind !== undefined) setTimeout(unbind, 0);
+}
+
+/** Entry point, called at the end of the file: the device runs this script once and starts nothing by itself. */
 function main(): void {
-  const all = scenes();
-  let index = 0;
-  let stopped = false;
-
-  const show = () => {
-    const scene = all[index]!;
-    console.info(`${APP}: scene ${index + 1}/${all.length}: ${scene.name}`);
-    painter.paint(setsFrame(scene.state, scene.now, scene.view));
-  };
-
-  const unbind = listen("input", (event) => {
+  unbindInput = listen("input", (event) => {
     if (stopped) return;
+    const action = toAction(event);
+    if (action === null) return;
 
-    if (event.key === "encoder") {
-      index = (index + event.delta + all.length) % all.length;
-      show();
+    // Back ends the session; the menu it goes back to comes in step 4, until then it quits.
+    if (action.type === "back") {
+      stop();
       return;
     }
 
-    if (event.key === "back" && event.action === "short") {
-      stopped = true;
-      painter.stop();
-      displayClear(APP, undefined, (error) => {
-        if (error !== undefined) report("clear on exit", error);
-      });
-      // The unbind is the last handle: scheduled, so this callback returns first.
-      setTimeout(unbind, 0);
-    }
+    dispatch(action);
   });
 
-  show();
+  paint(clock.now());
+  schedule();
 }
 
 main();

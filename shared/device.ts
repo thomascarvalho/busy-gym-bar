@@ -124,6 +124,11 @@ export function audioPlay(app: string, path: string, done: (error: string | unde
   send("/audio/play", "POST", JSON.stringify({ application_name: app, path }), done);
 }
 
+/** Stops whatever sound is playing; the docs ask apps to do it before they quit. A 410 means nothing was playing. */
+export function audioStop(app: string, done: (error: string | undefined) => void): void {
+  send("/audio/play", "DELETE", JSON.stringify({ application_name: app }), done);
+}
+
 /** The app's stored settings; the first read fills in the defaults from appmeta/settings.json. */
 export async function getAppSettings(app: string): Promise<AppSettingsDocument> {
   const res = await fetch(`${API}/apps/settings?app_id=${encodeURIComponent(app)}`);

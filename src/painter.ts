@@ -59,14 +59,15 @@ export class Painter {
 
     this.shown = next;
 
-    // Both at once: neither names an element the other does, so their order does not matter.
-    if (changed.length > 0) {
-      this.inFlight++;
-      this.screen.draw(changed);
-    }
+    // Both at once: neither names an element the other does. The clear goes first, so an element
+    // that left the frame is not seen for a moment next to the ones that replace it.
     if (stale.length > 0) {
       this.inFlight++;
       this.screen.clear(stale);
+    }
+    if (changed.length > 0) {
+      this.inFlight++;
+      this.screen.draw(changed);
     }
   }
 

@@ -2,7 +2,7 @@
 
 import type { DisplayElement } from "@shared/device";
 import { COUNT_FROM_S, WARN_AT_S, phaseElapsed, recap, restLeft, sessionElapsed, type SetsState } from "../engine/setsEngine.ts";
-import { formatCountdown, formatDuration, formatElapsed } from "../format.ts";
+import { formatCountdown, formatDuration, formatElapsed, msUntilCountdownChanges, msUntilElapsedChanges } from "../format.ts";
 import { back, bigLeft, bigRight, COLORS, gauge, labelBetween, labelRight, span, subRight, subTopRight } from "./common.ts";
 
 export interface SetsView {
@@ -26,7 +26,8 @@ export function setCount(state: SetsState): string {
 
 function restColor(left: number, view: SetsView): string | null {
   if (!view.visualAlert) return COLORS.rest;
-  if (left <= COUNT_FROM_S * 1000) return Math.floor(left / BLINK_MS) % 2 === 1 ? COLORS.now : null;
+  // Rounded up like the countdown, so the blink switches on the same instants as the seconds.
+  if (left <= COUNT_FROM_S * 1000) return Math.ceil(left / BLINK_MS) % 2 === 0 ? COLORS.now : null;
   if (left <= WARN_AT_S * 1000) return COLORS.soon;
   return COLORS.rest;
 }
@@ -127,4 +128,45 @@ export function setsFrame(state: SetsState, now: number, view: SetsView): Displa
     }
   })();
   return [...front, ...backOf(state, now, paused)];
+}
+
+/** Milliseconds until the gauge of a rest of `total` ms loses its next pixel, `left` ms before its end. */
+function msUntilGaugeChanges(left: number, total: number): number {
+  if (left <= 0 || total <= 0) return Infinity;
+  const filled = Math.ceil((72 * left) / total);
+  // The gauge shows `filled` pixels while left > total * (filled - 1) / 72.
+  const next = (total * (filled - 1)) / 72;
+  return Math.max(1, Math.ceil(left - next));
+}
+
+/** Milliseconds until a blink of period `half` * 2 switches, `t` ms into it. */
+function msUntilBlink(t: number, half: number): number {
+  return half - (Math.max(0, t) % half);
+}
+
+/**
+ * How long after `now` the picture next changes, or Infinity when only an input can change it.
+ * The app redraws then, and not before: a draw is a request the bar has to work through.
+ */
+export function msUntilChange(state: SetsState, now: number, view: SetsView): number {
+  if (state.pausedAt !== null) return Infinity;
+
+  switch (state.phase) {
+    case "set":
+      return view.showSetTimer ? msUntilElapsedChanges(phaseElapsed(state, now)) : Infinity;
+    case "rest": {
+      const left = restLeft(state, now);
+      let wait = Math.min(msUntilCountdownChanges(left), msUntilGaugeChanges(left, state.restMs));
+      // Blinking over the last seconds: the blink is counted from the end, like the countdown.
+      if (view.visualAlert && left <= COUNT_FROM_S * 1000) wait = Math.min(wait, left % BLINK_MS || BLINK_MS);
+      // The end itself, which moves on to the next phase.
+      return Math.min(wait, left);
+    }
+    case "ready":
+      return msUntilBlink(phaseElapsed(state, now), PROMPT_BLINK_MS);
+    case "confirm":
+      return Infinity;
+    case "recap":
+      return RECAP_PAGE_MS - (Math.max(0, now - state.phaseStart) % RECAP_PAGE_MS);
+  }
 }

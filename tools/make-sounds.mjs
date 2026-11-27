@@ -44,9 +44,13 @@ function write(name, parts) {
 
 mkdirSync(OUT, { recursive: true });
 
-// The rating went up: a quick rising arpeggio that lands on a held high note.
-write("up.snd", [tone(523, 0.09), tone(659, 0.09), tone(784, 0.09), tone(1047, 0.3)]);
+// The bar's small speaker barely plays anything under 400 Hz: every tone here is above 700 Hz.
 
-// The rating went down: three slow falling notes, the last one drawn out. An octave higher than
-// the classic sad trombone: the bar's small speaker barely plays anything under 400 Hz.
-write("down.snd", [tone(784, 0.22), silence(0.04), tone(740, 0.22), silence(0.04), tone(698, 0.5)]);
+// Ten seconds of rest left: two quick beeps, so it is not mistaken for the count.
+write("warn.snd", [tone(988, 0.09), silence(0.07), tone(988, 0.09)]);
+
+// 3, 2 and 1 seconds left: one short beep each.
+write("count.snd", [tone(1175, 0.1)]);
+
+// The rest is over: three rising notes, the last one held. Unmistakable from the beeps.
+write("end.snd", [tone(784, 0.12), tone(988, 0.12), tone(1319, 0.45)]);

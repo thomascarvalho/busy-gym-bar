@@ -125,3 +125,31 @@ test("the measured widths match what the bar drew", () => {
   assert.equal(textWidth("bold", "ABCDEFG"), 46);
   assert.equal(textWidth("bold", "VWXYZ"), 39);
 });
+
+test("the next redraw lands exactly when the picture changes, and never in between", async () => {
+  const { msUntilChange } = await import("../src/screens/sets.ts");
+  for (const restMs of [15 * S, 90 * S, 5 * 60 * S]) {
+    for (const view of VIEWS) {
+      const rest = step(startSession({ sets: 4, restMs }, { autoNext: false }, 0), { type: "start" }, 0).state;
+      let now = 0;
+      let frame = JSON.stringify(setsFrame(rest, now, view));
+      let redraws = 0;
+      while (now < restMs) {
+        const wait = msUntilChange(rest, now, view);
+        assert.ok(wait > 0 && Number.isFinite(wait), `wait ${wait} at ${now}`);
+        // Nothing changes before the wait is over.
+        for (const probe of [1, Math.floor(wait / 2), wait - 1]) {
+          if (probe <= 0 || probe >= wait) continue;
+          assert.equal(JSON.stringify(setsFrame(rest, now + probe, view)), frame, `changed early at ${now + probe}`);
+        }
+        now += wait;
+        const next = JSON.stringify(setsFrame(rest, now, view));
+        if (now < restMs) assert.notEqual(next, frame, `nothing changed at ${now} (${restMs}, ${JSON.stringify(view)})`);
+        frame = next;
+        redraws++;
+      }
+      // A few per second at most: seconds, gauge pixels and the blink.
+      assert.ok(redraws <= (restMs / S) * 2 + 3 * 4 + 72, `${redraws} redraws for ${restMs}`);
+    }
+  }
+});
