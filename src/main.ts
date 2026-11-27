@@ -1,17 +1,17 @@
-// Step 3: a session, for real. It starts at once, in the mode set by `MODE` below: 4 sets with
-// 1:30 of rest, or a Tabata. The menu, the configuration and the settings come in step 4.
-
-import { audioPlay, audioStop, displayClear, displayDraw } from "@shared/device";
+import { audioPlay, audioStop, displayClear, displayDraw, getAppSettings } from "@shared/device";
 import manifest from "./appmeta/manifest.json";
-import { soundFor, type AudioSettings } from "./audio.ts";
+import { soundFor } from "./audio.ts";
 import { makeClock } from "./clock.ts";
 import type { Cue } from "./engine/cues.ts";
-import { TABATA } from "./engine/intervalsEngine.ts";
-import { REST, SETS } from "./engine/setsEngine.ts";
+import type { IntervalsConfig } from "./engine/intervalsEngine.ts";
+import type { SetsConfig } from "./engine/setsEngine.ts";
 import { toAction } from "./input.ts";
+import { menu, navigate, type NavEvent, type NavState } from "./navigation.ts";
 import { Painter } from "./painter.ts";
-import type { SetsView } from "./screens/sets.ts";
+import { configFrame, menuFrame } from "./screens/menu.ts";
 import { intervalsSession, setsSession, type Session, type SessionEvent } from "./session.ts";
+import { DEFAULTS, readSettings, SETTINGS_VERSION, type Settings } from "./settings.ts";
+import { MemoryStore, remember, type Memory, type Mode } from "./storage.ts";
 
 const APP = manifest.id;
 
@@ -30,20 +30,19 @@ const CLOCK_STEP_MS = 4;
 /** No timer shorter than this. */
 const MIN_TIMER_MS = 10;
 
-// The defaults until the settings are read, in step 4.
-const VIEW: SetsView = { showSetTimer: false, visualAlert: true };
-const AUDIO: AudioSettings = { sound: "on", countdownBeeps: true };
-const AUTO_NEXT = false;
-
-/** Which session the app opens on, until the menu comes. */
-const MODE = "tabata" as "sets" | "tabata";
-
 const clock = makeClock(Date.now);
 
-const session: Session =
-  MODE === "sets"
-    ? setsSession({ sets: SETS.default, restMs: REST.defaultMs }, { autoNext: AUTO_NEXT }, VIEW, clock.now())
-    : intervalsSession(TABATA, { visualAlert: VIEW.visualAlert }, clock.now());
+/** Read once at startup; a change takes effect when the app is restarted. */
+let settings: Settings = DEFAULTS;
+
+const memoryStore = new MemoryStore(typeof localStorage === "undefined" ? undefined : localStorage);
+let memory: Memory = memoryStore.load();
+
+/** What is on screen: the menu or a configuration, or a session under way. */
+let screen: { kind: "nav"; nav: NavState } | { kind: "session"; session: Session; mode: Mode } = { kind: "nav", nav: menu(memory) };
+
+/** False until the settings are in: nothing is drawn and no input is taken before that. */
+let loaded = false;
 let stopped = false;
 /** The moment the frame on screen was drawn for: the next wait is counted from it, not from when the draw went out. */
 let drawnAt = clock.now();
@@ -79,49 +78,98 @@ function settled(what: string, error: string | undefined): void {
 }
 
 function paint(now: number): void {
-  if (stopped) return;
+  if (stopped || !loaded) return;
   drawnAt = now;
-  painter.paint(session.frame(now));
+  if (screen.kind === "session") painter.paint(screen.session.frame(now));
+  else painter.paint(screen.nav.screen === "menu" ? menuFrame(screen.nav, memory) : configFrame(screen.nav));
 }
 
 function play(cue: Cue): void {
-  const path = soundFor(cue, AUDIO);
+  const path = soundFor(cue, settings);
   if (path === null) return;
   audioPlay(APP, path, (error) => {
     if (error !== undefined) report(`sound ${cue}`, error);
   });
 }
 
-/** Arms the one timer the session runs on: the next moment the picture changes. */
-function schedule(): void {
+function silence(): void {
+  audioStop(APP, (error) => {
+    if (error !== undefined && error !== NOTHING_PLAYING) report("stopping the sound", error);
+  });
+}
+
+function clearTick(): void {
   if (tickTimer !== undefined) clearTimeout(tickTimer);
   tickTimer = undefined;
-  if (stopped) return;
+}
 
-  const wait = session.msUntilChange(drawnAt);
+/** Arms the one timer a session runs on: the next moment its picture changes. Menus need none. */
+function schedule(): void {
+  clearTick();
+  if (stopped || screen.kind !== "session") return;
+
+  const wait = screen.session.msUntilChange(drawnAt);
   if (!Number.isFinite(wait)) return;
 
   // From the moment the frame on screen was drawn for, minus what has gone by since.
   const left = wait - (clock.now() - drawnAt) + CLOCK_STEP_MS;
   tickTimer = setTimeout(() => {
     tickTimer = undefined;
-    dispatch({ type: "tick" });
+    sessionEvent({ type: "tick" });
   }, Math.max(MIN_TIMER_MS, clock.realMs(left)));
 }
 
-function dispatch(event: SessionEvent): void {
-  if (stopped) return;
-  const now = clock.now();
-  const result = session.send(event, now);
+/** Back to the menu, on the entry of the mode just left. */
+function toMenu(mode: Mode): void {
+  clearTick();
+  silence();
+  const nav = menu(memory);
+  screen = { kind: "nav", nav: { ...nav, index: Math.max(0, nav.entries.indexOf(mode)) } };
+  paint(clock.now());
+}
 
+function launch(mode: Mode, config: SetsConfig | IntervalsConfig): void {
+  const now = clock.now();
+  const session =
+    mode === "sets"
+      ? setsSession(config as SetsConfig, { autoNext: settings.autoNext }, { showSetTimer: settings.showSetTimer, visualAlert: settings.visualAlert }, now)
+      : intervalsSession(config as IntervalsConfig, { visualAlert: settings.visualAlert }, now);
+  screen = { kind: "session", session, mode };
+  paint(now);
+  schedule();
+
+  // After the frame is on its way, because the write goes to flash; and only when something changed.
+  memory = remember(memory, mode, config);
+  const error = memoryStore.save(memory);
+  if (error !== undefined) report("remembering the session", error);
+}
+
+function sessionEvent(event: SessionEvent): void {
+  if (stopped || screen.kind !== "session") return;
+  const now = clock.now();
+  const result = screen.session.send(event, now);
   for (const cue of result.cues) play(cue);
   if (result.exit) {
+    toMenu(screen.mode);
+    return;
+  }
+  paint(now);
+  schedule();
+}
+
+function navEvent(event: NavEvent): void {
+  if (screen.kind !== "nav") return;
+  const result = navigate(screen.nav, event, memory);
+  if ("quit" in result) {
     stop();
     return;
   }
-
-  paint(now);
-  schedule();
+  if ("launch" in result) {
+    launch(result.launch.mode, result.launch.config);
+    return;
+  }
+  screen = { kind: "nav", nav: result.nav };
+  paint(clock.now());
 }
 
 /**
@@ -133,15 +181,11 @@ function stop(): void {
   if (stopped) return;
   stopped = true;
 
-  if (tickTimer !== undefined) clearTimeout(tickTimer);
+  clearTick();
   if (retryTimer !== undefined) clearTimeout(retryTimer);
-  tickTimer = undefined;
   retryTimer = undefined;
   painter.stop();
-
-  audioStop(APP, (error) => {
-    if (error !== undefined && error !== NOTHING_PLAYING) report("stopping the sound", error);
-  });
+  silence();
   displayClear(APP, undefined, (error) => {
     if (error !== undefined) report("clear on exit", error);
   });
@@ -151,6 +195,21 @@ function stop(): void {
   if (unbind !== undefined) setTimeout(unbind, 0);
 }
 
+/** Reads the settings document. A failure or a version mismatch falls back to the defaults, so the app still runs. */
+async function loadSettings(): Promise<Settings> {
+  try {
+    const { version, values } = await getAppSettings(APP);
+    if (version !== SETTINGS_VERSION) {
+      console.info(`${APP}: settings version ${version} != ${SETTINGS_VERSION}, using defaults`);
+      return DEFAULTS;
+    }
+    return readSettings(values);
+  } catch (error) {
+    report("settings unavailable, using defaults", error);
+    return DEFAULTS;
+  }
+}
+
 /** Entry point, called at the end of the file: the device runs this script once and starts nothing by itself. */
 function main(): void {
   unbindInput = listen("input", (event) => {
@@ -158,17 +217,30 @@ function main(): void {
     const action = toAction(event);
     if (action === null) return;
 
-    // Back ends the session; the menu it goes back to comes in step 4, until then it quits.
-    if (action.type === "back") {
-      stop();
+    if (!loaded) {
+      if (action.type === "back") stop();
       return;
     }
 
-    dispatch(action);
+    // On a short press of Back the firmware may wipe what the app has drawn: everything is sent again.
+    if (action.type === "back") painter.invalidate();
+
+    if (screen.kind === "session") {
+      if (action.type === "back") toMenu(screen.mode);
+      else sessionEvent(action);
+      return;
+    }
+
+    if (action.type === "ok_long" || action.type === "tick") return;
+    navEvent(action);
   });
 
-  paint(clock.now());
-  schedule();
+  void loadSettings().then((stored) => {
+    if (stopped) return;
+    settings = stored;
+    loaded = true;
+    paint(clock.now());
+  });
 }
 
 main();

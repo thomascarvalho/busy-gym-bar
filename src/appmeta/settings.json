@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "version": 1,
+  "fields": {
+    "sound": {
+      "type": "enum",
+      "label": "Sound",
+      "description": "Quiet keeps only the sounds that mark a change of phase.",
+      "default": "on",
+      "options": [
+        { "value": "on", "label": "On" },
+        { "value": "quiet", "label": "Quiet" },
+        { "value": "off", "label": "Off" }
+      ]
+    },
+    "countdown_beeps": {
+      "type": "boolean",
+      "label": "3-2-1 beeps",
+      "description": "A beep at 3, 2 and 1 seconds before the end of a rest or a phase.",
+      "default": true
+    },
+    "visual_alert": {
+      "type": "boolean",
+      "label": "Visual alert",
+      "description": "Colours and blinking over the last seconds.",
+      "default": true
+    },
+    "auto_next": {
+      "type": "boolean",
+      "label": "Auto next set",
+      "description": "Start the next set as soon as the rest is over.",
+      "default": false
+    },
+    "show_set_timer": {
+      "type": "boolean",
+      "label": "Set timer",
+      "description": "Count the time of each set instead of showing GO.",
+      "default": false
+    }
+  }
+}
